@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -40,6 +41,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -76,6 +78,10 @@ import java.io.File
 import java.text.DateFormat
 import java.util.Date
 
+/** Shown while an app is copied into the work profile; apps that didn't come with the phone need Android's OK. */
+private const val CLONING_HINT = "Cloning %s… For downloaded apps, Android asks once to allow Calculatory " +
+    "to install apps, then to confirm the install."
+
 // Colors from the Windows app's src/manager.css / calculator.css
 private val Bg = Color(0xFF1C1C1C)
 private val Card = Color(0xFF2D2D2D)
@@ -86,20 +92,61 @@ private val TextDim = Color(0xFFAAAAAA)
 private val Danger = Color(0xFFC42B1C)
 private val Warn = Color(0xFFE8A317)
 
+/** Things the hidden screen needs the activity for. */
+interface HiddenActions {
+    fun addPhotos()
+    /** Starts Android's work-profile setup for cloned apps. */
+    fun setUpClonedApps()
+    /** Sends [cmd] to the work profile; [onDone] gets an error, or null when it worked. */
+    fun profileCommand(cmd: String, pkg: String? = null, stayUnlocked: Boolean = true, onDone: (String?) -> Unit = {})
+    /** Locks, hiding any cloned app that was opened first. */
+    fun lock()
+}
+
 @Composable
-fun HiddenScreen(vm: AppViewModel, onAddPhotos: () -> Unit) {
+fun HiddenScreen(vm: AppViewModel, actions: HiddenActions) {
+    // Open Android's installer as soon as an update finishes downloading, whichever tab is showing
+    val context = LocalContext.current
+    val update = vm.update
+    LaunchedEffect(update) {
+        if (update is UpdateState.Ready && update.openNow) vm.installUpdate(context)
+    }
+
+    // Cloned apps opened last time are hidden again, so the launcher's Work tab stays empty
+    LaunchedEffect(vm.profileReady) {
+        if (vm.profileReady && ClonedApps.clonesShown(context)) {
+            actions.profileCommand(ClonedApps.CMD_HIDE_ALL) { error ->
+                if (error == null) ClonedApps.setClonesShown(context, false)
+            }
+        }
+    }
+
     // Full-screen pages opened from a tab
+    vm.browsing?.let { PrivateBrowserScreen(vm, it, Bg, Card, Accent, TextColor, TextDim); return }
     vm.editingNote?.let { NoteEditor(vm, it); return }
     vm.viewingPhoto?.let { PhotoViewer(vm, it); return }
-    if (vm.choosingApp) { AppChooser(vm); return }
+    if (vm.choosingApp) {
+        AppChooser(vm, "Add an app", onBack = { vm.choosingApp = false }, onPick = vm::addApp)
+        return
+    }
+    if (vm.choosingClone) {
+        AppChooser(vm, "Clone an app", onBack = { vm.choosingClone = false }) { app ->
+            vm.showAlert(CLONING_HINT.format(app.label))
+            actions.profileCommand(ClonedApps.CMD_CLONE, app.packageName) { error ->
+                if (error == null) vm.addClone(app) else vm.showAlert(error, danger = true)
+            }
+        }
+        return
+    }
 
-    BackHandler { vm.lock() }
+    BackHandler { actions.lock() }
     var showAddMenu by remember { mutableStateOf(false) }
     var addingLink by rememberSaveable { mutableStateOf(false) }
+    var explainingClones by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
         containerColor = Bg,
-        topBar = { HiddenTopBar(vm) },
+        topBar = { HiddenTopBar(vm, actions) },
         bottomBar = {
             NavigationBar(containerColor = Card) {
                 for (t in HiddenTab.entries) {
@@ -124,32 +171,66 @@ fun HiddenScreen(vm: AppViewModel, onAddPhotos: () -> Unit) {
                         DropdownMenuItem(text = { Text("📱  Add an app") }, onClick = {
                             showAddMenu = false; vm.openAppChooser()
                         })
+                        DropdownMenuItem(text = { Text("🧬  Add a cloned app") }, onClick = {
+                            showAddMenu = false
+                            vm.refreshProfile()
+                            if (vm.profileReady) vm.openCloneChooser() else explainingClones = true
+                        })
                         DropdownMenuItem(text = { Text("🔗  Add a link") }, onClick = {
                             showAddMenu = false; addingLink = true
                         })
                     }
                 }
                 HiddenTab.NOTES -> AddButton { vm.newNote() }
-                HiddenTab.PHOTOS -> AddButton(onAddPhotos)
+                HiddenTab.PHOTOS -> AddButton(actions::addPhotos)
                 HiddenTab.SETTINGS -> {}
             }
         }
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             when (vm.tab) {
-                HiddenTab.APPS -> AppsTab(vm)
+                HiddenTab.APPS -> AppsTab(vm, actions) { explainingClones = true }
                 HiddenTab.NOTES -> NotesTab(vm)
                 HiddenTab.PHOTOS -> PhotosTab(vm)
-                HiddenTab.SETTINGS -> SettingsTab(vm)
+                HiddenTab.SETTINGS -> SettingsTab(vm, actions)
             }
         }
     }
 
     if (addingLink) AddLinkDialog(vm) { addingLink = false }
+    if (explainingClones) {
+        AlertDialog(
+            onDismissRequest = { explainingClones = false },
+            title = { Text("Set up cloned apps?") },
+            text = {
+                Text(
+                    "Cloned apps are second copies of apps like Chrome or YouTube, with their own accounts and " +
+                        "data. What you do in them doesn't show in the normal apps.\n\n" +
+                        "Android keeps them in a work profile that Calculatory sets up now. Your phone's app " +
+                        "drawer will get a Work tab; Calculatory keeps the cloned apps hidden there while it's locked."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { explainingClones = false; actions.setUpClonedApps() }) { Text("Set up") }
+            },
+            dismissButton = { TextButton(onClick = { explainingClones = false }) { Text("Cancel") } }
+        )
+    }
+    if (vm.settingUpProfile) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Setting up cloned apps…") },
+            text = { Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(24.dp))
+                Text("This takes a few seconds.", modifier = Modifier.padding(start = 12.dp))
+            } },
+            confirmButton = {}
+        )
+    }
 }
 
 @Composable
-private fun HiddenTopBar(vm: AppViewModel) {
+private fun HiddenTopBar(vm: AppViewModel, actions: HiddenActions) {
     Column(Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
         Row(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -159,7 +240,7 @@ private fun HiddenTopBar(vm: AppViewModel) {
                 vm.tab.title, color = TextColor, fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f)
             )
-            TextButton(onClick = vm::lock) { Text("🔒  Lock") }
+            TextButton(onClick = actions::lock) { Text("🔒  Lock") }
         }
         vm.alert?.let { AlertBar(vm, it) }
     }
@@ -206,16 +287,40 @@ private fun EmptyState(title: String, body: String) {
 // ─── Apps & links ─────────────────────────────────────────────────────────────
 
 @Composable
-private fun AppsTab(vm: AppViewModel) {
-    if (vm.launcherItems.isEmpty()) {
-        EmptyState("No apps or links yet", "Tap + to add apps from this phone or web links. Open them from here with one tap.")
-        return
-    }
+private fun AppsTab(vm: AppViewModel, actions: HiddenActions, onNeedSetup: () -> Unit) {
     val context = LocalContext.current
     var renaming by remember { mutableStateOf<LauncherItem?>(null) }
     var deleting by remember { mutableStateOf<LauncherItem?>(null) }
 
     LazyColumn(contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 96.dp)) {
+        item(key = "browser") {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Card2)
+                    .clickable { vm.openBrowser() }
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AppIconBox(null, "🕶")
+                Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                    Text("Private browser", color = TextColor, fontSize = 16.sp)
+                    Text("History and sign-ins stay here, not in Chrome", color = TextDim, fontSize = 12.sp)
+                }
+            }
+        }
+        if (vm.launcherItems.isEmpty()) {
+            item(key = "empty") {
+                Text(
+                    "Tap + to add apps, cloned apps with their own accounts, or web links. An app added with " +
+                        "\"Add an app\" opens the normal app; a cloned app keeps its own accounts and history.",
+                    color = TextDim, fontSize = 14.sp, textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(24.dp)
+                )
+            }
+        }
         items(vm.launcherItems, key = { it.id }) { item ->
             var menu by remember { mutableStateOf(false) }
             Row(
@@ -224,7 +329,16 @@ private fun AppsTab(vm: AppViewModel) {
                     .padding(vertical = 4.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(Card)
-                    .clickable { vm.open(context, item) }
+                    .clickable {
+                        if (item.kind == LauncherKind.CLONE) {
+                            ClonedApps.setClonesShown(context, true)
+                            actions.profileCommand(ClonedApps.CMD_OPEN, item.target, stayUnlocked = false) { error ->
+                                error?.let { vm.showAlert(it, danger = true) }
+                            }
+                        } else {
+                            vm.open(context, item)
+                        }
+                    }
                     .padding(start = 12.dp, top = 10.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -232,13 +346,31 @@ private fun AppsTab(vm: AppViewModel) {
                 Column(Modifier.weight(1f).padding(start = 12.dp)) {
                     Text(item.label, color = TextColor, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        if (item.kind == LauncherKind.LINK) item.target else "App",
+                        when (item.kind) {
+                            LauncherKind.LINK -> item.target
+                            LauncherKind.CLONE -> "Cloned app · own accounts and data"
+                            LauncherKind.APP -> "App"
+                        },
                         color = TextDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                 }
                 Box {
                     TextButton(onClick = { menu = true }) { Text("⋮", color = TextDim, fontSize = 20.sp) }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        if (item.kind == LauncherKind.APP) {
+                            DropdownMenuItem(text = { Text("Use a clone (own accounts and data)") }, onClick = {
+                                menu = false
+                                vm.refreshProfile()
+                                if (!vm.profileReady) {
+                                    onNeedSetup()
+                                } else {
+                                    vm.showAlert(CLONING_HINT.format(item.label))
+                                    actions.profileCommand(ClonedApps.CMD_CLONE, item.target) { error ->
+                                        if (error == null) vm.convertToClone(item) else vm.showAlert(error, danger = true)
+                                    }
+                                }
+                            })
+                        }
                         DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; renaming = item })
                         DropdownMenuItem(text = { Text("Move up") }, onClick = { menu = false; vm.moveItem(item, -1) })
                         DropdownMenuItem(text = { Text("Move down") }, onClick = { menu = false; vm.moveItem(item, 1) })
@@ -257,18 +389,57 @@ private fun AppsTab(vm: AppViewModel) {
     deleting?.let { item ->
         ConfirmDialog(
             "Remove ${item.label}?",
-            if (item.kind == LauncherKind.APP) "This only removes it from this list. The app stays installed." else "This removes the link from this list.",
+            when (item.kind) {
+                LauncherKind.APP -> "This only removes it from this list. The app stays installed."
+                LauncherKind.LINK -> "This removes the link from this list."
+                LauncherKind.CLONE -> "This erases the clone's accounts and data. The normal ${item.label} isn't touched."
+            },
             "Remove", onDismiss = { deleting = null }
-        ) { vm.deleteItem(item); deleting = null }
+        ) {
+            if (item.kind == LauncherKind.CLONE) {
+                actions.profileCommand(ClonedApps.CMD_REMOVE, item.target) { error ->
+                    if (error == null) vm.deleteItem(item) else vm.showAlert(error, danger = true)
+                }
+            } else {
+                vm.deleteItem(item)
+            }
+            deleting = null
+        }
     }
 }
 
 @Composable
 private fun LauncherIcon(vm: AppViewModel, item: LauncherItem) {
     val icon by produceState<ImageBitmap?>(null, item.target) {
-        value = if (item.kind == LauncherKind.APP) vm.appIcon(item.target) else null
+        value = if (item.kind == LauncherKind.LINK) null else vm.appIcon(item.target)
     }
-    AppIconBox(icon, if (item.kind == LauncherKind.LINK) "🔗" else "📱")
+    // A little room at the bottom-right so a clone's badge sits on the corner, not over the logo
+    Box(Modifier.size(46.dp)) {
+        Box(Modifier.align(Alignment.TopStart)) {
+            AppIconBox(icon, if (item.kind == LauncherKind.LINK) "🔗" else "📱")
+        }
+        if (item.kind == LauncherKind.CLONE) {
+            // Marks the copy, like Android's own "dual app" badge: a small round "2" with a ring
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .background(Card)
+                    .padding(2.dp)
+                    .clip(CircleShape)
+                    .background(Accent),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "2", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold,
+                    style = androidx.compose.ui.text.TextStyle(
+                        platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false)
+                    )
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -280,13 +451,13 @@ private fun AppIconBox(icon: ImageBitmap?, fallback: String) {
 }
 
 @Composable
-private fun AppChooser(vm: AppViewModel) {
-    BackHandler { vm.choosingApp = false }
+private fun AppChooser(vm: AppViewModel, title: String, onBack: () -> Unit, onPick: (InstalledApp) -> Unit) {
+    BackHandler(onBack = onBack)
     var query by rememberSaveable { mutableStateOf("") }
     Column(Modifier.fillMaxSize().background(Bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
         Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { vm.choosingApp = false }) { Text("←  Back") }
-            Text("Add an app", color = TextColor, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            TextButton(onClick = onBack) { Text("←  Back") }
+            Text(title, color = TextColor, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
         }
         OutlinedTextField(
             value = query, onValueChange = { query = it }, singleLine = true,
@@ -303,7 +474,7 @@ private fun AppChooser(vm: AppViewModel) {
             items(shown, key = { it.packageName }) { app ->
                 val icon by produceState<ImageBitmap?>(null, app.packageName) { value = vm.appIcon(app.packageName) }
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { vm.addApp(app) }.padding(10.dp),
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { onPick(app) }.padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     AppIconBox(icon, "📱")
@@ -516,7 +687,7 @@ private fun PhotoViewer(vm: AppViewModel, start: Int) {
 // ─── Settings ─────────────────────────────────────────────────────────────────
 
 @Composable
-private fun SettingsTab(vm: AppViewModel) {
+private fun SettingsTab(vm: AppViewModel, actions: HiddenActions) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -531,6 +702,9 @@ private fun SettingsTab(vm: AppViewModel) {
             newLabel = "New restore code",
             onSave = vm::changeRestoreCode
         )
+        ClonedAppsCard(vm, actions)
+        BrowserDataCard(vm)
+        UpdateCard(vm)
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Card).padding(14.dp)) {
             Text("How the lock works", color = TextColor, fontWeight = FontWeight.SemiBold)
             Text(
@@ -543,6 +717,148 @@ private fun SettingsTab(vm: AppViewModel) {
             )
         }
     }
+}
+
+@Composable
+private fun ClonedAppsCard(vm: AppViewModel, actions: HiddenActions) {
+    val context = LocalContext.current
+    var confirmDelete by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Card).padding(14.dp)) {
+        Text("Cloned apps", color = TextColor, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+        Text(
+            if (vm.profileReady) "Set up. Cloned apps have their own accounts and data, and are hidden from the " +
+                "Work tab while Calculatory is locked."
+            else "Not set up. Add one from the Apps tab with + → Add a cloned app.",
+            color = TextDim, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp)
+        )
+        if (vm.profileReady) {
+            Button(
+                onClick = { confirmDelete = true },
+                colors = ButtonDefaults.buttonColors(containerColor = Danger),
+                modifier = Modifier.padding(top = 8.dp)
+            ) { Text("Delete all cloned apps") }
+        } else {
+            Button(
+                onClick = actions::setUpClonedApps,
+                colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                modifier = Modifier.padding(top = 8.dp)
+            ) { Text("Set up") }
+        }
+    }
+    if (confirmDelete) {
+        ConfirmDialog(
+            "Delete all cloned apps?",
+            "This deletes Calculatory's work profile with every cloned app and all their accounts and data. " +
+                "The normal apps aren't touched.",
+            "Delete", onDismiss = { confirmDelete = false }
+        ) {
+            confirmDelete = false
+            actions.profileCommand(ClonedApps.CMD_DELETE_PROFILE) { _ -> }
+            ClonedApps.setClonesShown(context, false)
+            vm.forgetClones()
+            vm.showAlert("Cloned apps deleted")
+        }
+    }
+}
+
+@Composable
+private fun BrowserDataCard(vm: AppViewModel) {
+    val context = LocalContext.current
+    var confirm by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Card).padding(14.dp)) {
+        Text("Private browser", color = TextColor, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+        Text(
+            "Sites you open here never show in Chrome. Sign-ins are kept until you clear them.",
+            color = TextDim, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp)
+        )
+        Button(
+            onClick = { confirm = true },
+            colors = ButtonDefaults.buttonColors(containerColor = Accent),
+            modifier = Modifier.padding(top = 8.dp)
+        ) { Text("Clear browsing data") }
+    }
+    if (confirm) {
+        ConfirmDialog(
+            "Clear browsing data?",
+            "Signs you out of every site in the private browser and erases its cookies, cache and site data.",
+            "Clear", onDismiss = { confirm = false }
+        ) {
+            confirm = false
+            PrivateBrowser.clearData(context)
+            vm.showAlert("Browsing data cleared")
+        }
+    }
+}
+
+@Composable
+private fun UpdateCard(vm: AppViewModel) {
+    val context = LocalContext.current
+    val state = vm.update
+
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Card).padding(14.dp)) {
+        Text("App updates", color = TextColor, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+        Text("Version ${vm.currentVersion}", color = TextDim, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+
+        val ok = Color(0xFF6CCB5F)
+        val bad = Color(0xFFFF6B5B)
+        when (state) {
+            UpdateState.Idle, UpdateState.Checking -> Unit
+            is UpdateState.UpToDate ->
+                StatusText("You have the latest version.", ok)
+            is UpdateState.Available ->
+                StatusText("Version ${state.release.version} is available.", TextColor)
+            is UpdateState.Downloading -> {
+                StatusText("Downloading version ${state.release.version}…", TextColor)
+                if (state.progress < 0f) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp), color = Accent)
+                } else {
+                    LinearProgressIndicator(
+                        progress = { state.progress },
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        color = Accent
+                    )
+                }
+            }
+            is UpdateState.Ready ->
+                StatusText("Version ${state.release.version} is downloaded. Tap Install, then confirm.", ok)
+            is UpdateState.Failed ->
+                StatusText(state.message, bad)
+        }
+
+        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            val accent = ButtonDefaults.buttonColors(containerColor = Accent)
+            when (state) {
+                is UpdateState.Available -> {
+                    if (state.release.apkUrl != null) {
+                        val size = if (state.release.apkSize > 0) " (%.1f MB)".format(state.release.apkSize / 1_048_576.0) else ""
+                        Button(onClick = { vm.downloadUpdate(state.release) }, colors = accent) { Text("Download$size") }
+                    } else {
+                        Button(onClick = { vm.openReleasePage(context, state.release) }, colors = accent) { Text("Open release page") }
+                    }
+                    TextButton(onClick = { vm.openReleasePage(context, state.release) }) { Text("What's new") }
+                }
+                is UpdateState.Downloading -> Unit
+                is UpdateState.Ready ->
+                    Button(onClick = { vm.installUpdate(context) }, colors = accent) { Text("Install") }
+                is UpdateState.Failed ->
+                    Button(
+                        onClick = { state.release?.let(vm::downloadUpdate) ?: vm.checkForUpdate() },
+                        colors = accent
+                    ) { Text("Try again") }
+                UpdateState.Checking -> {
+                    Button(onClick = {}, enabled = false) { Text("Checking…") }
+                    CircularProgressIndicator(Modifier.size(20.dp), color = Accent, strokeWidth = 2.dp)
+                }
+                UpdateState.Idle, is UpdateState.UpToDate ->
+                    Button(onClick = vm::checkForUpdate, colors = accent) { Text("Check for updates") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusText(text: String, color: Color) {
+    Text(text, color = color, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
 }
 
 @Composable

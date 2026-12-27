@@ -1,5 +1,7 @@
 package com.calculator.app
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.os.Bundle
 import android.view.WindowManager
@@ -9,6 +11,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -52,6 +55,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 // Colors from the Windows app's src/calculator.css
 private val Bg = Color(0xFF1C1C1C)
@@ -78,7 +82,82 @@ class MainActivity : ComponentActivity() {
         pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
     }
 
+    // ── Cloned apps (work profile) ──
+    private var commandCallback: ((String?) -> Unit)? = null
+
+    private val runCommand = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val error = if (result.resultCode == RESULT_OK) null
+        else result.data?.getStringExtra(ClonedApps.EXTRA_ERROR) ?: "The cloned apps space didn't answer"
+        commandCallback?.invoke(error)
+        commandCallback = null
+    }
+
+    private val provision = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode != RESULT_OK) {
+            vm.settingUpProfile = false
+            vm.showAlert("Cloned apps weren't set up. Android allows one work profile per phone, and only for its main user.", danger = true)
+            return@registerForActivityResult
+        }
+        waitForProfile()
+    }
+
+    /** The profile finishes its own setup in the background: wait until it answers. */
+    private fun waitForProfile() {
+        lifecycleScope.launch {
+            for (i in 0 until 30) {
+                vm.refreshProfile()
+                if (vm.profileReady) break
+                delay(500)
+            }
+            if (!vm.settingUpProfile) return@launch
+            vm.settingUpProfile = false
+            if (vm.profileReady) vm.openCloneChooser()
+            else vm.showAlert("The work profile was made, but isn't answering yet. Try again in a moment.", danger = true)
+        }
+    }
+
+    private val actions = object : HiddenActions {
+        override fun addPhotos() = openPhotoPicker()
+
+        override fun setUpClonedApps() {
+            vm.keepUnlockedForPicker = true
+            vm.settingUpProfile = true
+            try {
+                provision.launch(ClonedApps.provisioningIntent(this@MainActivity))
+            } catch (e: ActivityNotFoundException) {
+                vm.keepUnlockedForPicker = false
+                vm.settingUpProfile = false
+                vm.showAlert("This phone doesn't support work profiles", danger = true)
+            }
+        }
+
+        override fun profileCommand(cmd: String, pkg: String?, stayUnlocked: Boolean, onDone: (String?) -> Unit) {
+            vm.keepUnlockedForPicker = stayUnlocked
+            commandCallback = onDone
+            try {
+                runCommand.launch(ClonedApps.command(this@MainActivity, cmd, pkg))
+            } catch (e: ActivityNotFoundException) {
+                commandCallback = null
+                vm.keepUnlockedForPicker = false
+                vm.refreshProfile()
+                onDone("The cloned apps space is turned off or missing. Turn on work apps, then try again.")
+            }
+        }
+
+        override fun lock() {
+            if (vm.profileReady && ClonedApps.clonesShown(this@MainActivity)) {
+                profileCommand(ClonedApps.CMD_HIDE_ALL) { error ->
+                    if (error == null) ClonedApps.setClonesShown(this@MainActivity, false)
+                    vm.lock()
+                }
+            } else {
+                vm.lock()
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        ClonedApps.disableCommandsHere(this)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContent {
@@ -90,7 +169,7 @@ class MainActivity : ComponentActivity() {
                     if (vm.unlocked && !debuggable) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
-                if (vm.unlocked) HiddenScreen(vm, ::openPhotoPicker) else CalculatorScreen(vm)
+                if (vm.unlocked) HiddenScreen(vm, actions) else CalculatorScreen(vm)
             }
         }
     }
@@ -98,6 +177,8 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         vm.keepUnlockedForPicker = false
+        // Android's setup can end without handing back a result: don't leave the "Setting up" dialog stuck
+        if (vm.settingUpProfile) waitForProfile()
     }
 
     override fun onStop() {

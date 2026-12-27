@@ -6,7 +6,8 @@ import java.io.File
 import java.io.InputStream
 import java.util.UUID
 
-enum class LauncherKind { APP, LINK }
+/** CLONE: an app copied into Calculatory's work profile, with its own data (see ClonedApps). */
+enum class LauncherKind { APP, LINK, CLONE }
 
 /** One entry in the hidden launcher: an installed app (target = package name) or a web link (target = URL). */
 data class LauncherItem(

@@ -28,8 +28,8 @@ android {
         minSdk = 29
         targetSdk = 37
         // Keep in step with the Windows app's version in ../package.json
-        versionCode = 10314
-        versionName = "1.3.14"
+        versionCode = 10315
+        versionName = "1.3.15"
     }
 
     signingConfigs {
