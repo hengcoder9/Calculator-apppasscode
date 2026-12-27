@@ -3,7 +3,7 @@ CalculatoryApp
 
 ## Download & Install
 
-Get the latest installer from the [Releases page](https://github.com/369-Lottery/CalculatorApp/releases/latest).
+Get the latest installer from the [Releases page](https://github.com/hengcoder9/Calculator-apppasscode/releases/latest).
 
 ### Windows SmartScreen warning
 
