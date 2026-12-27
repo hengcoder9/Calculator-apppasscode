@@ -2,14 +2,27 @@
 
 The Android version of Calculatory: a working calculator with a secret passcode, written in Kotlin with Jetpack Compose. It follows the same passcode rules as the Windows app.
 
+## What's behind the passcode
+
+The hidden screen has four tabs:
+
+- **Apps**: a private list of apps on the phone and web links, each opened with one tap. Rename, reorder or remove them from the ⋮ menu. Removing an app here doesn't uninstall it.
+- **Notes**: notes that stay on the phone. Leaving the editor (or the app) saves them.
+- **Photos**: tap **+** to copy photos in with the system photo picker (no storage permission needed). The originals stay in your gallery until you delete them. **Unhide** moves a photo back to `Pictures/Calculatory`.
+- **Settings**: change the passcode and the restore code. Both need the current passcode and at least 4 digits.
+
+Everything is stored in the app's private folder, which other apps can't read, and Android backup is turned off for it.
+
 ## How the passcode works
 
 - On first launch, type a number sequence and press **=**. That becomes the passcode.
-- Type the passcode and press **=** to open the hidden screen. **Back**, **Lock**, or leaving the app locks it again.
-- Every **=** with digits typed counts as a passcode try, including normal sums. After 3 wrong tries in a row the passcode is erased, and the next code entered becomes the new one.
-- The restore code (**9999**) resets the wrong-try count.
+- Type the passcode and press **=** to open the hidden screen. **Back**, **Lock**, or leaving the app locks it again. Opening the photo picker doesn't lock it.
+- Every **=** with digits typed counts as a passcode try, including normal sums. After 3 wrong tries in a row the passcode is erased and everything on the hidden screen is moved to a backup, like the Windows app does.
+- The restore code (**9999** unless changed in Settings) brings the backup back and resets the wrong-try count. It's merged with anything added since, so nothing is lost. A changed restore code stays changed after a wipe.
 - Codes are stored only as salted SHA-256 hashes, the same way the Windows app stores them.
-- The hidden screen is empty for now and is kept out of screenshots and the recent-apps preview.
+- In release builds the hidden screen is kept out of screenshots and the recent-apps preview. Debug builds allow screenshots, for testing.
+
+Requires Android 10 or newer.
 
 ## Build
 
@@ -36,4 +49,4 @@ Without `keystore.properties`, `assembleRelease` builds an unsigned APK.
 
 ## Version
 
-`versionName` and `versionCode` in `app/build.gradle.kts` follow the Windows app's version in `../package.json` (1.3.13 → `versionCode` 10313).
+`versionName` and `versionCode` in `app/build.gradle.kts` follow the Windows app's version in `../package.json` (1.3.14 → `versionCode` 10314).

@@ -24,11 +24,12 @@ android {
 
     defaultConfig {
         applicationId = "com.calculator.app"
-        minSdk = 24
+        // Android 10+: saving photos back to the gallery needs no storage permission there
+        minSdk = 29
         targetSdk = 37
         // Keep in step with the Windows app's version in ../package.json
-        versionCode = 10313
-        versionName = "1.3.13"
+        versionCode = 10314
+        versionName = "1.3.14"
     }
 
     signingConfigs {
@@ -62,6 +63,9 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.13.1")
+    implementation("androidx.core:core-ktx:1.20.0")
 
     testImplementation("junit:junit:4.13.2")
+    // Real org.json for unit tests (Android's copy only exists on a device)
+    testImplementation("org.json:json:20261213")
 }

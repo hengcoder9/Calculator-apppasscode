@@ -1,11 +1,13 @@
 package com.calculator.app
 
+import android.content.pm.ApplicationInfo
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -66,25 +68,42 @@ private val Warn = Color(0xFFE8A317)
 class MainActivity : ComponentActivity() {
     private val vm: AppViewModel by viewModels()
 
+    // The system photo picker: no storage permission needed
+    private val pickPhotos = registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
+        vm.importPhotos(uris)
+    }
+
+    private fun openPhotoPicker() {
+        vm.keepUnlockedForPicker = true
+        pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Bg, surface = Surface2)) {
                 // Keep the hidden screen out of screenshots and the recent-apps preview
+                // (debug builds allow screenshots, for testing)
                 LaunchedEffect(vm.unlocked) {
-                    if (vm.unlocked) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+                    if (vm.unlocked && !debuggable) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
-                if (vm.unlocked) HiddenScreen(vm) else CalculatorScreen(vm)
+                if (vm.unlocked) HiddenScreen(vm, ::openPhotoPicker) else CalculatorScreen(vm)
             }
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        vm.keepUnlockedForPicker = false
+    }
+
     override fun onStop() {
         super.onStop()
-        // Leaving the app locks the hidden screen again (rotation does not)
-        if (!isChangingConfigurations) vm.lock()
+        // Leaving the app locks the hidden screen again (rotation and the photo picker do not)
+        if (!isChangingConfigurations && !vm.keepUnlockedForPicker) vm.lock()
     }
 }
 
@@ -309,38 +328,6 @@ private fun WipeOverlay(vm: AppViewModel) {
                 .clip(RoundedCornerShape(3.dp)).background(Surface2)
         ) {
             Box(Modifier.fillMaxHeight().fillMaxWidth(progress).background(Danger))
-        }
-    }
-}
-
-@Composable
-private fun HiddenScreen(vm: AppViewModel) {
-    BackHandler { vm.lock() }
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(Bg)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(16.dp)
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "Calculatory", color = TextColor, fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f)
-            )
-            TextButton(onClick = vm::lock) { Text("🔒  Lock") }
-        }
-        Column(
-            Modifier.fillMaxWidth().weight(1f),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text("Nothing here yet", color = TextColor, fontSize = 18.sp)
-            Text(
-                "This hidden screen is ready for future features.",
-                color = TextDim, fontSize = 14.sp, textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = 6.dp)
-            )
         }
     }
 }
