@@ -549,7 +549,7 @@ function nuclearWipe() {
 
 
 // ─── Update helpers ───────────────────────────────────────────────────────────
-const LATEST_RELEASE_API = 'https://api.github.com/repos/369-Lottery/CalculatorApp/releases/latest';
+const LATEST_RELEASE_API = 'https://api.github.com/repos/hengcoder9/Calculator-apppasscode/releases/latest';
 const APP_VERSION = require('./package.json').version;
 let updateDownloadUrl = null;
 

@@ -16,7 +16,7 @@ async function build() {
       exe: 'Calculator.exe',
       setupIcon: path.join(__dirname, 'assets', 'icon.ico'),
       // Windows Installed apps list icon, downloaded during install
-      iconUrl: 'https://raw.githubusercontent.com/369-Lottery/CalculatorApp/main/assets/icon.ico',
+      iconUrl: 'https://raw.githubusercontent.com/hengcoder9/Calculator-apppasscode/main/assets/icon.ico',
       setupExe: 'CalculatoryApp_Setup.exe',
       noMsi: true
     });
